@@ -1,0 +1,15 @@
+project_id = "tabo"
+
+# All four functions authenticate inside the code, so JWT verification at the gateway is off.
+# (Required with the new sb_publishable_/sb_secret_ API keys, which are not JWTs.)
+[functions.dpo-create]
+verify_jwt = false   # checks the signed-in user itself
+
+[functions.dpo-callback]
+verify_jwt = false   # DPO redirects the browser here; it verifies with DPO server-side
+
+[functions.process-payouts]
+verify_jwt = false   # cron secret or signed-in admin, checked in code
+
+[functions.send-push]
+verify_jwt = false   # protected by the x-tabo-secret header (PUSH_SECRET)
