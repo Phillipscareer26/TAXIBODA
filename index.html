@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TABO Admin</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:14px system-ui,sans-serif;color:#111;background:#f4f4f4}
+#login{max-width:340px;margin:12vh auto;background:#fff;padding:28px;border-radius:14px}
+input,select,textarea,button{font:inherit;padding:8px 10px;border:1px solid #ccc;border-radius:8px;margin:3px 0}
+input,select,textarea{width:100%}button{cursor:pointer;background:#F5B301;border:0;font-weight:700}
+button.s{background:#e8e8e8}button.d{background:#C62828;color:#fff}button.sm{padding:4px 8px;font-size:12px;margin:1px}
+#app{display:flex;min-height:100vh}nav{width:190px;background:#111;padding:14px 8px;flex-shrink:0}
+nav b{color:#F5B301;font-size:22px;display:block;padding:6px 10px 14px}
+nav a{display:block;color:#ddd;padding:9px 10px;border-radius:8px;cursor:pointer}nav a.on{background:#F5B301;color:#111;font-weight:700}
+main{flex:1;padding:22px;overflow:auto}h2{margin-top:0}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:12px}
+.card{background:#fff;border-radius:12px;padding:14px}.card small{color:#666}.card div{font-size:24px;font-weight:800}
+table{width:100%;border-collapse:collapse;background:#fff;border-radius:12px;overflow:hidden}
+th,td{padding:8px 10px;text-align:left;border-bottom:1px solid #eee;vertical-align:top}th{background:#fafafa;font-size:12px;color:#555}
+.panel{background:#fff;border-radius:12px;padding:14px;margin-bottom:16px}.row{display:flex;gap:8px;flex-wrap:wrap}.row>*{flex:1;min-width:130px}
+.tag{padding:2px 8px;border-radius:10px;background:#eee;font-size:12px}.ok{background:#d7f5df}.bad{background:#fbd5d5}.warn{background:#fff0c2}
+#toast{position:fixed;bottom:18px;right:18px;background:#111;color:#fff;padding:10px 16px;border-radius:10px;display:none}
+@media(max-width:700px){#app{flex-direction:column}nav{width:100%;display:flex;overflow:auto}nav b{display:none}}
+</style>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="config.js"></script>
+</head><body>
+<div id="login">
+  <h2>TABO<span style="color:#F5B301">.</span> Admin</h2>
+  <div class="row" style="margin-bottom:6px"><button id="tin" onclick="setMode('in')">Sign in</button><button id="tup" class="s" onclick="setMode('up')">Create account</button></div>
+  <p id="banner" style="background:#fff0c2;padding:8px 10px;border-radius:8px;margin:6px 0;display:none"></p>
+  <input id="nm" placeholder="Full name" style="display:none">
+  <input id="em" type="email" placeholder="Email" autocomplete="username">
+  <input id="pw" type="password" placeholder="Password (min 6)" autocomplete="current-password">
+  <input id="cd" placeholder="Setup code / invite code" style="display:none" autocomplete="off">
+  <button id="go" onclick="authSubmit()" style="width:100%;margin-top:8px">Sign in</button>
+  <p id="lerr" style="color:#C62828;margin-bottom:0"></p>
+</div>
+<div id="app" hidden><nav id="nav"></nav><main id="main"></main></div>
+<div id="toast"></div>
+<script>
+const sb = supabase.createClient(TABO_CONFIG.url, TABO_CONFIG.key);
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const ugx = n => 'UGX ' + Math.round(Number(n || 0)).toLocaleString();
+const dt = s => s ? new Date(s).toLocaleString() : '';
+let me = null, current = 'dashboard';
+
+function toast(m){const t=$('#toast');t.textContent=m;t.style.display='block';setTimeout(()=>t.style.display='none',3500)}
+async function run(p, ok){const r=await p; if(r.error){toast('Error: '+r.error.message);return false} if(ok)toast(ok); return true}
+function table(cols, rows){
+  if(!rows||!rows.length) return '<p>Nothing here.</p>';
+  return '<table><tr>'+cols.map(c=>`<th>${c[0]}</th>`).join('')+'</tr>'+rows.map(r=>'<tr>'+cols.map(c=>`<td>${c[1](r)}</td>`).join('')+'</tr>').join('')+'</table>';
+}
+const tag = (t,cls='') => `<span class="tag ${cls}">${esc(t)}</span>`;
+const stCls = s => ({approved:'ok',paid:'ok',completed:'ok',pending:'warn',open:'warn',requested:'warn',rejected:'bad',suspended:'bad',failed:'bad',cancelled:'bad'}[s]||'');
+
+let mode='in', adminExists=true;
+function setMode(m){
+  mode=m; const up=m==='up';
+  $('#nm').style.display=up?'':'none'; $('#cd').style.display=up||!adminExists?'':'none';
+  $('#go').textContent=up?'Create account':'Sign in'; $('#tin').className=up?'s':''; $('#tup').className=up?'':'s'; $('#lerr').textContent='';
+  $('#cd').placeholder=adminExists?'Invite code (from your admin)':'Setup code (from the SQL editor)';
+  const bn=$('#banner'); bn.style.display=up||!adminExists?'':'none';
+  bn.textContent=adminExists?'New team member? Use the email your admin invited and the invite code they gave you.':'No admin exists yet. Create the first admin with the one-time setup code: run  select value from server_config where key=\'admin_setup_code\';  in the Supabase SQL editor.';
+}
+async function initLogin(){
+  const {data}=await sb.rpc('admin_exists'); adminExists=data!==false; if(!adminExists) setMode('up'); else setMode('in');
+}
+async function authSubmit(){
+  const err=m=>{$('#lerr').textContent=m}; err('');
+  const email=$('#em').value.trim(), pw=$('#pw').value, code=$('#cd').value.trim(), name=$('#nm').value.trim();
+  if(!email||!pw) return err('Enter your email and password');
+  $('#go').disabled=true;
+  try{
+    if(mode==='up'){
+      if(!name) return err('Enter your full name');
+      if(pw.length<6) return err('Password must be at least 6 characters');
+      if(!code) return err(adminExists?'Enter the invite code from your admin':'Enter the setup code');
+      const {data,error}=await sb.auth.signUp({email,password:pw,options:{data:{full_name:name}}});
+      if(error) return err(error.message);
+      if(!data.session){ setMode('in'); $('#cd').style.display=''; $('#cd').value=code; return err('Check your email to confirm your address, then press Sign in (keep the code filled in).'); }
+    } else {
+      const {error}=await sb.auth.signInWithPassword({email,password:pw});
+      if(error) return err(error.message);
+    }
+    await boot(code);
+  } finally { $('#go').disabled=false; }
+}
+async function boot(code){
+  const err=m=>{$('#lerr').textContent=m};
+  const {data:{session}}=await sb.auth.getSession(); if(!session) return;
+  const isStaff=p=>p&&['admin','assistant'].includes(p.role);
+  let {data:p}=await sb.from('profiles').select('*').eq('id',session.user.id).maybeSingle();
+  if(!isStaff(p)&&code){
+    const {data:ex}=await sb.rpc('admin_exists');
+    const r=ex===false?await sb.rpc('claim_first_admin',{p_code:code}):await sb.rpc('claim_invite',{p_token:code});
+    if(r.error){ await sb.auth.signOut(); return err(r.error.message); }
+    ({data:p}=await sb.from('profiles').select('*').eq('id',session.user.id).maybeSingle());
+  }
+  if(!isStaff(p)){ await sb.auth.signOut(); return err('This account is not an admin. Create the first admin with the setup code, or ask your admin for an invite code.'); }
+  me=p; $('#login').hidden=true; $('#app').hidden=false;
+  const keys=Object.keys(V).filter(k=>k!=='team'||p.role==='admin');
+  $('#nav').innerHTML='<b>TABO.</b>'+keys.map(k=>`<a data-k="${k}" onclick="go('${k}')">${V[k].t}</a>`).join('')+'<a onclick="sb.auth.signOut().then(()=>location.reload())">Sign out</a>';
+  go('dashboard');
+}
+async function go(k){
+  current=k; document.querySelectorAll('nav a').forEach(a=>a.classList.toggle('on',a.dataset.k===k));
+  $('#main').innerHTML='<p>Loading…</p>'; $('#main').innerHTML=`<h2>${V[k].t}</h2>`+await V[k].f();
+}
+const reload=()=>go(current);
+
+const V = {
+dashboard:{t:'Dashboard',f:async()=>{
+  const {data:s,error}=await sb.rpc('admin_stats'); if(error) return error.message;
+  const c=(l,v)=>`<div class="card"><small>${l}</small><div>${v}</div></div>`;
+  return '<div class="cards">'+[c('Passengers',s.passengers),c('Riders approved',s.riders_approved),c('Riders awaiting review',s.riders_pending),c('Online now',s.online_now),
+   c('Rides today',s.rides_today),c('Completed today',s.completed_today),c('Fares today',ugx(s.fares_today)),c('Commission today',ugx(s.commission_today)),c('Discounts funded today',ugx(s.discounts_today)),
+   c('Commission owed (all riders)',ugx(s.commission_owed)),c('Wallet balances held',ugx(s.wallet_total)),c('Payouts pending',s.payouts_pending+' · '+ugx(s.payouts_pending_amount)),
+   c('Open SOS',s.open_sos),c('Open tickets',s.open_tickets),c('Open appeals',s.open_appeals)].join('')+'</div>';}},
+
+riders:{t:'Riders',f:async()=>{
+  const f=window._rf||'pending';
+  const {data}=await sb.from('providers').select('*, profiles(full_name,phone,email,user_code)').eq('status',f).order('last_seen',{ascending:false,nullsFirst:false}).limit(200);
+  return `<div class="panel row"><select onchange="window._rf=this.value;reload()">${['pending','approved','rejected','suspended'].map(x=>`<option ${x===f?'selected':''}>${x}</option>`).join('')}</select></div><div id="docs"></div>`+
+  table([['Rider',r=>`${esc(r.profiles?.full_name)}<br><small>#${esc(r.profiles?.user_code)} · ${esc(r.profiles?.phone)}</small>`],['Plate',r=>esc(r.plate)],
+   ['Status',r=>tag(r.status,stCls(r.status))+(r.reject_reason?`<br><small>${esc(r.reject_reason)}</small>`:'')],['Reports',r=>r.report_count],['Owed',r=>ugx(r.commission_owed)],
+   ['',r=>`<button class="sm s" onclick="docs('${r.id}')">Documents</button>`+
+     (r.status!=='approved'?`<button class="sm" onclick="setProv('${r.id}','approved')">${r.status==='suspended'?'Reinstate':'Approve'}</button>`:'')+
+     (r.status==='pending'?`<button class="sm d" onclick="setProv('${r.id}','rejected')">Reject</button>`:'')+
+     (r.status==='approved'?`<button class="sm d" onclick="setProv('${r.id}','suspended')">Suspend</button>`:'')]],data);}},
+
+rides:{t:'Rides',f:async()=>{
+  const {data}=await sb.from('rides').select('*').order('created_at',{ascending:false}).limit(100);
+  return table([['When',r=>dt(r.created_at)],['Status',r=>tag(r.status,stCls(r.status))],['Route',r=>`${esc(r.pickup_text)}<br>→ ${esc(r.drop_text)}`],['km',r=>r.distance_km],
+   ['Fare',r=>ugx(r.fare)+'<br><small>'+esc(r.pay)+'</small>'],['Commission',r=>ugx(r.commission)],['Fraud',r=>r.fraud_flag?tag('flagged','bad'):''],
+   ['',r=>`<button class="sm s" onclick="flag('${r.id}',${!r.fraud_flag})">${r.fraud_flag?'Unflag':'Flag fraud'}</button>`]],data);}},
+
+areas:{t:'Service areas',f:async()=>{
+  const {data}=await sb.from('service_areas').select('*').order('name');
+  window._areas=data||[]; setTimeout(initAreaMap,50);
+  return `<div class="panel"><p style="margin-top:0">Riders and passengers can only operate <b>inside active areas</b>. Click the map to draw a new region, then name it and save.</p>
+   <div id="amap" style="height:420px;border-radius:10px"></div>
+   <div class="row" style="margin-top:8px"><input id="an" placeholder="Area name e.g. Jinja"><select id="ak" onchange="areaMode()"><option value="circle">Circle: click centre, set radius</option><option value="polygon">Polygon: click each corner</option></select>
+   <input id="ar" type="number" min="1" step="0.5" value="10" oninput="drawDraft()" title="Radius km"><button onclick="saveArea()">Save area</button><button class="s" onclick="clearDraft()">Clear drawing</button></div>
+   <small id="ahint">Circle: click the map where the centre should be, then adjust the radius (km).</small></div>`+
+  table([['Name',a=>'<b>'+esc(a.name)+'</b>'],['Shape',a=>a.kind==='circle'?`Circle · ${+a.radius_km} km`:`Polygon · ${(a.polygon||[]).length} points`],['Status',a=>tag(a.active?'active':'off',a.active?'ok':'bad')],
+   ['',a=>`<button class="sm s" onclick="zoomArea('${a.id}')">View</button><button class="sm" onclick="toggleArea('${a.id}',${!a.active})">${a.active?'Disable':'Enable'}</button><button class="sm d" onclick="delArea('${a.id}')">Delete</button>`]],data);}},
+
+team:{t:'Team',f:async()=>{
+  const {data}=await sb.from('team_invites').select('*').order('slot');
+  return `<div class="panel"><b>Invite a team member</b> <small>(up to 10; they get full admin-panel access)</small>
+   <div class="row"><input id="tm" type="email" placeholder="their@email.com"><button onclick="inviteTeam()">Create invite</button></div>
+   <div id="tmres"></div><small>They open this page, choose <b>Create account</b>, use that exact email and the invite code.</small></div>`+
+  table([['Slot',i=>i.slot],['Email',i=>esc(i.email)],['Status',i=>tag(i.accepted?'joined':'invited',i.accepted?'ok':'warn')],['Invite code',i=>i.accepted?'':`<code>${esc(i.token)}</code>`],
+   ['',i=>`<button class="sm d" onclick="revokeTeam('${i.id}')">Remove</button>`]],data);}},
+
+users:{t:'Users & wallets',f:async()=>{
+  const q=window._uq||'';
+  let qq=sb.from('profiles').select('*, wallets(balance,bonus_balance)').order('created_at',{ascending:false}).limit(100);
+  if(q) qq=qq.or(`full_name.ilike.%${q.replace(/[%,()]/g,'')}%,phone.ilike.%${q.replace(/[%,()]/g,'')}%,user_code.eq.${q.replace(/[%,()]/g,'')}`);
+  const {data}=await qq;
+  return `<div class="panel"><input placeholder="Search name / phone / 8-digit ID, press Enter" value="${esc(q)}" onkeydown="if(event.key==='Enter'){window._uq=this.value;reload()}"></div>`+
+  table([['ID',u=>'#'+esc(u.user_code)],['Name',u=>esc(u.full_name)+'<br><small>'+esc(u.email)+'</small>'],['Phone',u=>esc(u.phone)],['Role',u=>esc(u.role)],
+   ['Wallet',u=>{const w=Array.isArray(u.wallets)?u.wallets[0]:u.wallets;return w?ugx(w.balance)+(+w.bonus_balance?`<br><small>+${ugx(w.bonus_balance)} bonus</small>`:''):'-'}],
+   ['',u=>(u.is_blocked?`<button class="sm" onclick="block('${u.id}',false)">Unblock</button>`:`<button class="sm d" onclick="block('${u.id}',true)">Block</button>`)+
+     `<button class="sm s" onclick="adjust('${u.id}')">Adjust wallet</button>`]],data);}},
+
+payouts:{t:'Payouts',f:async()=>{
+  const {data}=await sb.from('payouts').select('*, profiles(full_name,user_code)').order('created_at',{ascending:false}).limit(100);
+  return `<div class="panel"><button onclick="runPayouts()">Run payout batch now</button> <small>Daily run is 19:00 (pg_cron). With no payout API configured, pay by hand and mark paid below.</small></div>`+
+  table([['Requested',p=>dt(p.created_at)],['Rider',p=>esc(p.profiles?.full_name)+' #'+esc(p.profiles?.user_code)],['Send to',p=>esc(p.msisdn)],['Gross',p=>ugx(p.gross)],['Fee',p=>ugx(p.fee)],['Net to send',p=>'<b>'+ugx(p.net)+'</b>'],
+   ['Status',p=>tag(p.status,stCls(p.status))+(p.error?`<br><small>${esc(p.error)}</small>`:'')+(p.provider_ref?`<br><small>${esc(p.provider_ref)}</small>`:'')],
+   ['',p=>['pending','processing'].includes(p.status)?`<button class="sm" onclick="settle('${p.id}','paid')">Mark paid</button><button class="sm d" onclick="settle('${p.id}','failed')">Fail + refund</button>`:'']],data);}},
+
+payments:{t:'Deposits (DPO)',f:async()=>{
+  const {data}=await sb.from('payments').select('*, profiles(full_name,user_code)').order('created_at',{ascending:false}).limit(100);
+  return table([['When',p=>dt(p.created_at)],['User',p=>esc(p.profiles?.full_name)+' #'+esc(p.profiles?.user_code)],['Amount',p=>ugx(p.amount)],['Status',p=>tag(p.status,stCls(p.status))],['DPO token',p=>'<small>'+esc(p.dpo_token)+'</small>']],data);}},
+
+fares:{t:'Fares & settings',f:async()=>{
+  const [{data:f},{data:a}]=await Promise.all([sb.from('fare_settings').select('*').order('starts_at',{ascending:false}).limit(30),sb.from('app_settings').select('*').order('key')]);
+  return `<div class="panel"><b>New fare</b> <small>(takes effect immediately; the newest row per vehicle wins)</small><div class="row">
+   <select id="fv">${['boda','car','family_car','truck_mover','special_hire','breakdown'].map(x=>`<option>${x}</option>`).join('')}</select>
+   <input id="fp" type="number" placeholder="Price per km (UGX)"><input id="fm" type="number" placeholder="Min fare"><input id="fs" type="number" step="0.1" value="1" placeholder="Surge x">
+   <input id="fr" placeholder="Reason (e.g. rain surge)"><button onclick="addFare()">Save fare</button></div></div>`+
+  table([['Since',x=>dt(x.starts_at)],['Vehicle',x=>esc(x.vehicle)],['Per km',x=>ugx(x.price_per_km)],['Min',x=>ugx(x.min_fare)],['Surge',x=>'×'+x.surge_multiplier],['Reason',x=>esc(x.reason)]],f)+
+  '<h3>App settings (JSON)</h3>'+(a||[]).map(s=>`<div class="panel"><b>${esc(s.key)}</b><textarea id="set-${esc(s.key)}" rows="2">${esc(JSON.stringify(s.value))}</textarea><button class="sm" onclick="saveSet('${esc(s.key)}')">Save</button></div>`).join('');}},
+
+notify:{t:'Notifications',f:async()=>{
+  const {data}=await sb.from('notifications').select('*').order('created_at',{ascending:false}).limit(30);
+  return `<div class="panel"><b>Send message / promo</b><select id="nt"><option value="">Everyone</option><option>passenger</option><option>rider</option><option>driver</option></select>
+   <input id="ntt" placeholder="Title"><textarea id="ntb" rows="3" placeholder="Message"></textarea><label><input type="checkbox" id="ntp" style="width:auto"> Promotion</label><br>
+   <button onclick="sendN()">Send (in-app + push)</button></div>`+
+  table([['When',n=>dt(n.created_at)],['To',n=>esc(n.to_role||(n.to_user?'user':'everyone'))],['Title',n=>esc(n.title)],['Body',n=>esc(n.body)]],data);}},
+
+safety:{t:'Safety & support',f:async()=>{
+  const [s,r,a,t]=await Promise.all([
+   sb.from('sos_alerts').select('*, profiles(full_name,phone)').eq('resolved',false).order('created_at',{ascending:false}),
+   sb.from('reports').select('*').order('created_at',{ascending:false}).limit(30),
+   sb.from('appeals').select('*, profiles(full_name)').eq('status','open'),
+   sb.from('support_tickets').select('*, profiles(full_name,phone)').eq('status','open')]);
+  return '<h3>🚨 Open SOS</h3>'+table([['When',x=>dt(x.created_at)],['User',x=>esc(x.profiles?.full_name)+'<br>'+esc(x.profiles?.phone)],['Location',x=>x.lat?`<a target="_blank" href="https://www.google.com/maps?q=${+x.lat},${+x.lng}">Map</a>`:''],['',x=>`<button class="sm" onclick="resolve('sos_alerts','${x.id}',{resolved:true})">Resolve</button>`]],s.data)+
+  '<h3>Appeals</h3>'+table([['When',x=>dt(x.created_at)],['User',x=>esc(x.profiles?.full_name)+' <small>'+esc(x.user_id)+'</small>'],['Message',x=>esc(x.message)],['',x=>`<button class="sm" onclick="resolve('appeals','${x.id}',{status:'reviewed'})">Mark reviewed</button>`]],a.data)+
+  '<h3>Support tickets</h3>'+table([['When',x=>dt(x.created_at)],['User',x=>esc(x.profiles?.full_name)+'<br>'+esc(x.profiles?.phone)],['Issue',x=>'<b>'+esc(x.title)+'</b><br>'+esc(x.description)],['',x=>`<button class="sm" onclick="resolve('support_tickets','${x.id}',{status:'closed'})">Close</button>`]],t.data)+
+  '<h3>Recent reports</h3>'+table([['When',x=>dt(x.created_at)],['Reported user',x=>'<small>'+esc(x.reported_user)+'</small>'],['Reason',x=>esc(x.reason)]],r.data);}}
+};
+
+async function docs(id){
+  const {data:p}=await sb.from('providers').select('national_id_url,licence_url,selfie_url,permit_url').eq('id',id).single();
+  const names={national_id_url:'National ID',licence_url:'Licence',selfie_url:'Selfie',permit_url:'Permit'}; let h='<div class="panel"><b>Documents</b> (links expire in 5 min): ';
+  for(const k in names){ if(!p[k]) continue; const {data}=await sb.storage.from('provider-docs').createSignedUrl(p[k],300); if(data) h+=`<a target="_blank" rel="noopener" href="${esc(data.signedUrl)}">${names[k]}</a> · `; }
+  $('#docs').innerHTML=h+'</div>';
+}
+async function setProv(id,status){
+  const upd={status}; if(status==='rejected'){const r=prompt('Reason for rejection?'); if(!r) return; upd.reject_reason=r}
+  if(status==='suspended'&&!confirm('Suspend this rider?')) return;
+  if(status==='approved'){upd.reject_reason=null;upd.report_count=0}
+  if(await run(sb.from('providers').update(upd).eq('id',id),'Updated')) reload();
+}
+async function flag(id,v){ if(await run(sb.from('rides').update({fraud_flag:v}).eq('id',id))) reload(); }
+async function block(id,v){ const upd={is_blocked:v,block_reason:null}; if(v){const r=prompt('Reason?'); if(!r) return; upd.block_reason=r} if(await run(sb.from('profiles').update(upd).eq('id',id),'Updated')) reload(); }
+async function adjust(id){ const a=prompt('Amount in UGX (negative to deduct):'); if(!a||isNaN(a)) return; const n=prompt('Required note:'); if(!n) return;
+  if(await run(sb.rpc('admin_adjust_wallet',{p_user:id,p_amount:Number(a),p_note:n}),'Wallet adjusted')) reload(); }
+async function settle(id,st){ let ref=null,err=null; if(st==='paid'){ref=prompt('Mobile money transaction reference:'); if(!ref) return} else {err=prompt('Failure reason:'); if(!err) return}
+  if(await run(sb.rpc('payout_settle',{p_id:id,p_status:st,p_ref:ref,p_err:err}),'Payout updated')) reload(); }
+async function runPayouts(){ const {data,error}=await sb.functions.invoke('process-payouts'); if(error) return toast('Error: '+error.message); toast(JSON.stringify(data)); reload(); }
+async function addFare(){ const p=+$('#fp').value; if(!p) return toast('Enter price per km');
+  if(await run(sb.from('fare_settings').insert({vehicle:$('#fv').value,price_per_km:p,min_fare:+$('#fm').value||1000,surge_multiplier:+$('#fs').value||1,reason:$('#fr').value||null,changed_by:me.id}),'Fare saved')) reload(); }
+async function saveSet(k){ let v; try{v=JSON.parse(document.getElementById('set-'+k).value)}catch{return toast('Invalid JSON')}
+  await run(sb.from('app_settings').upsert({key:k,value:v,updated_by:me.id,updated_at:new Date().toISOString()}),'Saved'); }
+async function sendN(){ const t=$('#ntt').value.trim(); if(!t) return toast('Enter a title');
+  if(await run(sb.from('notifications').insert({to_role:$('#nt').value||null,title:t,body:$('#ntb').value,is_promo:$('#ntp').checked,created_by:me.id}),'Sent')) reload(); }
+async function resolve(tbl,id,upd){ if(await run(sb.from(tbl).update(upd).eq('id',id),'Done')) reload(); }
+
+let amap=null, draft={center:null,pts:[]}, draftLayer=null, areaLayers={};
+function initAreaMap(){
+  if(!$('#amap')) return; if(amap){amap.remove();amap=null}
+  amap=L.map('amap').setView([0.25,32.55],10);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'&copy; OpenStreetMap'}).addTo(amap);
+  areaLayers={}; const group=[];
+  (window._areas||[]).forEach(a=>{
+    const st={color:a.active?'#1B8A3A':'#888',weight:2,fillOpacity:.15};
+    const l=a.kind==='circle'?L.circle([a.center_lat,a.center_lng],{...st,radius:a.radius_km*1000}):L.polygon(a.polygon,st);
+    l.addTo(amap).bindTooltip(a.name,{permanent:true,direction:'center'}); areaLayers[a.id]=l; group.push(l);
+  });
+  if(group.length) amap.fitBounds(L.featureGroup(group).getBounds().pad(.2));
+  amap.on('click',e=>{ if($('#ak').value==='circle') draft.center=[e.latlng.lat,e.latlng.lng]; else draft.pts.push([e.latlng.lat,e.latlng.lng]); drawDraft(); });
+  draft={center:null,pts:[]};
+}
+function drawDraft(){
+  if(draftLayer){amap.removeLayer(draftLayer);draftLayer=null}
+  const st={color:'#F5B301',weight:3,fillOpacity:.25};
+  if($('#ak').value==='circle'){ if(draft.center&&+$('#ar').value>0) draftLayer=L.circle(draft.center,{...st,radius:+$('#ar').value*1000}).addTo(amap); }
+  else if(draft.pts.length) draftLayer=(draft.pts.length>=3?L.polygon(draft.pts,st):L.polyline(draft.pts,st)).addTo(amap);
+}
+function areaMode(){ clearDraft(); $('#ahint').textContent=$('#ak').value==='circle'?'Circle: click the map where the centre should be, then adjust the radius (km).':'Polygon: click each corner of the region in order (at least 3), then Save.'; }
+function clearDraft(){ draft={center:null,pts:[]}; if(draftLayer&&amap){amap.removeLayer(draftLayer);draftLayer=null} }
+async function saveArea(){
+  const name=$('#an').value.trim(); if(!name) return toast('Enter a name');
+  const kind=$('#ak').value; let row={name,kind,active:true};
+  if(kind==='circle'){ if(!draft.center||!(+$('#ar').value>0)) return toast('Click the map to set the centre'); row={...row,center_lat:draft.center[0],center_lng:draft.center[1],radius_km:+$('#ar').value}; }
+  else { if(draft.pts.length<3) return toast('Click at least 3 corners'); row.polygon=draft.pts; }
+  if(await run(sb.from('service_areas').insert(row),'Area saved')) reload();
+}
+function zoomArea(id){ const l=areaLayers[id]; if(l) amap.fitBounds(l.getBounds().pad(.3)); }
+async function toggleArea(id,v){ if(await run(sb.from('service_areas').update({active:v}).eq('id',id),'Updated')) reload(); }
+async function delArea(id){ if(!confirm('Delete this area? Rides will no longer be allowed there.')) return; if(await run(sb.from('service_areas').delete().eq('id',id),'Deleted')) reload(); }
+
+async function inviteTeam(){ const em=$('#tm').value.trim(); if(!em) return toast('Enter an email');
+  const {data,error}=await sb.rpc('invite_team_member',{p_email:em}); if(error) return toast('Error: '+error.message);
+  $('#tmres').innerHTML=`<p>Invite code for <b>${esc(em)}</b>: <code style="font-size:16px">${esc(data)}</code></p>`; toast('Invite created'); setTimeout(reload,4000); }
+async function revokeTeam(id){ if(!confirm('Remove this team member / invite?')) return; if(await run(sb.rpc('revoke_team_member',{p_id:id}),'Removed')) reload(); }
+
+document.addEventListener('keydown',e=>{ if(e.key==='Enter'&&!$('#login').hidden) authSubmit(); });
+initLogin();
+boot();
+</script></body></html>
