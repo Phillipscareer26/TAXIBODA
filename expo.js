@@ -1,0 +1,21 @@
+// generic stub for expo-* modules (named exports used by the app)
+export const requestForegroundPermissionsAsync = async () => ({ status: 'granted' });
+export const requestBackgroundPermissionsAsync = async () => ({ status: 'granted' });
+export const getCurrentPositionAsync = async () => ({ coords: { latitude: 0.3476, longitude: 32.5825 } });
+export const reverseGeocodeAsync = async () => [{ name: '12', street: 'Kampala Rd', district: 'Central' }];
+export const watchPositionAsync = async (_o, cb) => { setTimeout(() => cb({ coords: { latitude: 0.3476, longitude: 32.5825 } }), 10); return { remove() {} }; };
+export const hasStartedLocationUpdatesAsync = async () => false;
+export const startLocationUpdatesAsync = async () => {};
+export const stopLocationUpdatesAsync = async () => {};
+export const Accuracy = { High: 6, Balanced: 3 };
+export const defineTask = () => {};
+export const isDevice = false;
+export const launchImageLibraryAsync = async () => ({ canceled: false, assets: [{ uri: 'file:///x.jpg' }] });
+export const openBrowserAsync = async () => ({});
+export const setNotificationHandler = () => {};
+export const getPermissionsAsync = async () => ({ status: 'granted' });
+export const requestPermissionsAsync = async () => ({ status: 'granted' });
+export const getExpoPushTokenAsync = async () => ({ data: 'ExponentPushToken[test]' });
+export const setNotificationChannelAsync = async () => {};
+export const AndroidImportance = { MAX: 5 };
+export default { expoConfig: { extra: { appRole: window.__ROLE__ || 'passenger', supabaseUrl: 'http://x', supabaseKey: 'k' } } };
