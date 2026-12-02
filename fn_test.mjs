@@ -1,0 +1,51 @@
+let fails = 0; const ok = (c, m) => { if (!c) { fails++; console.log('  ✗ FAIL:', m); } else console.log('  ✓', m); };
+let handler; globalThis.Deno = { serve: (h) => { handler = h; }, env: { _e: {}, get(k) { return this._e[k]; } } };
+const env = (o) => { Deno.env._e = { SUPABASE_URL: 'https://p.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'svc', ...o }; };
+const fakeFetch = (routes) => { globalThis.fetchLog = []; globalThis.fetch = async (u, o) => { fetchLog.push({ u: String(u), o }); const r = routes(String(u), o); return new Response(typeof r.body === 'string' ? r.body : JSON.stringify(r.body), { status: r.status || 200 }); }; };
+const load = async (n) => { handler = null; await import(`./${n}.mjs?` + Math.random()); return handler; };
+const { state } = await import('./fakesb.js');
+const req = (body, auth = 'good', method = 'POST', url = 'http://f/') => new Request(url, { method, headers: { Authorization: 'Bearer ' + auth, 'Content-Type': 'application/json' }, body: method === 'GET' ? undefined : JSON.stringify(body) });
+const reset = () => { state.rpcs = []; state.updates = []; state.inserted = []; state.deleted = []; state.payment = null; state.payouts = []; state.tokens = []; };
+
+console.log('[dpo-create]'); let h = await load('dpo-create'); reset();
+env({}); let r = await h(req({ amount: 5000 }, 'bad')); ok(r.status === 401, 'rejects unauthenticated');
+r = await h(req({ amount: 5000 })); ok(r.status === 503 && (await r.json()).error === 'not_configured', 'not_configured without DPO keys');
+env({ DPO_COMPANY_TOKEN: 'CT', DPO_SERVICE_TYPE: '123' }); r = await h(req({ amount: 10 })); ok(r.status === 400, 'rejects tiny amount');
+fakeFetch(() => ({ body: '<API3G><Result>000</Result><ResultExplanation>Transaction created</ResultExplanation><TransToken>TOK-1</TransToken><TransRef>R</TransRef></API3G>' }));
+r = await h(req({ amount: 5000 })); let j = await r.json(); ok(r.status === 200 && j.url === 'https://secure.3gdirectpay.com/payv2.php?ID=TOK-1' && j.payment_id === 'pay-1', 'returns pay URL');
+const xml = fetchLog[0].o.body; ok(/<CompanyToken>CT<\/CompanyToken>/.test(xml) && /<PaymentAmount>5000.00<\/PaymentAmount>/.test(xml) && /<ServiceType>123<\/ServiceType>/.test(xml) && /CompanyRef>pay-1</.test(xml) && /RedirectURL>https:\/\/p.supabase.co\/functions\/v1\/dpo-callback\?id=pay-1</.test(xml), 'createToken XML correct');
+ok(state.updates.some(([t, p]) => t === 'payments' && p.dpo_token === 'TOK-1'), 'token stored on payment');
+fakeFetch(() => ({ body: '<API3G><Result>801</Result><ResultExplanation>Bad token</ResultExplanation></API3G>' })); reset();
+r = await h(req({ amount: 5000 })); ok(r.status === 502 && state.updates.some(([t, p]) => p.status === 'failed'), 'DPO error -> 502 + payment failed');
+
+console.log('[dpo-callback]'); h = await load('dpo-callback'); env({ DPO_COMPANY_TOKEN: 'CT' });
+const pend = { id: 'pay-1', status: 'pending', dpo_token: 'TOK-1', amount: 5000 };
+reset(); state.payment = pend; fakeFetch(() => ({ body: '<API3G><Result>000</Result><TransactionAmount>5000.00</TransactionAmount></API3G>' }));
+r = await h(req({ id: 'pay-1' }, '', 'POST')); j = await r.json(); ok(j.status === 'paid' && state.rpcs.some(([n, a]) => n === 'dpo_confirm' && a.p_payment === 'pay-1' && a.p_amount === 5000), 'verified paid -> dpo_confirm called');
+reset(); state.payment = pend; fakeFetch(() => ({ body: '<API3G><Result>000</Result><TransactionAmount>100.00</TransactionAmount></API3G>' }));
+r = await h(req({ id: 'pay-1' }, '', 'POST')); j = await r.json(); ok(j.status === 'amount_mismatch' && state.rpcs.length === 0, 'amount mismatch NOT credited');
+reset(); state.payment = pend; fakeFetch(() => ({ body: '<API3G><Result>900</Result></API3G>' })); r = await h(req({ id: 'pay-1' }, '', 'POST')); ok((await r.json()).status === 'pending' && state.rpcs.length === 0, 'not paid yet -> pending');
+reset(); state.payment = pend; fakeFetch(() => ({ body: '<API3G><Result>904</Result></API3G>' })); r = await h(req({ id: 'pay-1' }, '', 'POST')); ok((await r.json()).status === 'failed' && state.updates.some(([t, p]) => p.status === 'failed'), 'cancelled -> failed');
+reset(); state.payment = { ...pend, status: 'paid' }; fakeFetch(() => { throw new Error('should not call DPO'); }); r = await h(req({ id: 'pay-1' }, '', 'POST')); ok((await r.json()).status === 'paid', 'already paid short-circuits (idempotent)');
+reset(); state.payment = null; r = await h(req({ id: 'nope' }, '', 'POST')); ok((await r.json()).status === 'unknown', 'unknown payment id');
+reset(); state.payment = pend; fakeFetch(() => ({ body: '<API3G><Result>000</Result><TransactionAmount>5000</TransactionAmount></API3G>' })); r = await h(new Request('http://f/?id=pay-1')); ok(/Payment received/.test(await r.text()), 'GET redirect page shows success');
+
+console.log('[process-payouts]'); h = await load('process-payouts');
+env({}); r = await h(req({}, 'nobody')); ok(r.status === 403, 'rejects non-admin'); state.profile = { role: 'passenger' }; r = await h(req({}, 'good')); ok(r.status === 403, 'rejects non-admin user'); state.profile = { role: 'admin' };
+reset(); state.payouts = [{ id: 'o1', net: 9000, msisdn: '0772' }]; r = await h(req({}, 'good')); j = await r.json(); ok(j.mode === 'manual' && j.pending === 1, 'admin: manual mode when no payout API');
+env({ PAYOUT_API_URL: 'https://pay.example/send', PAYOUT_API_KEY: 'K' }); reset(); state.payouts = [{ id: 'o1', net: 9000, msisdn: '0772' }, { id: 'o2', net: 7000, msisdn: '0701' }];
+fakeFetch((u, o) => JSON.parse(o.body).reference === 'o2' ? { status: 500, body: { message: 'insufficient float' } } : { body: { reference: 'MM-77' } });
+r = await h(req({}, 'svc')); j = await r.json(); ok(j.mode === 'api' && j.paid === 1 && j.failed === 1, 'service key: 1 paid, 1 failed');
+ok(state.rpcs.some(([n, a]) => n === 'payout_settle' && a.p_id === 'o1' && a.p_status === 'paid' && a.p_ref === 'MM-77'), 'paid settle with ref');
+ok(state.rpcs.some(([n, a]) => n === 'payout_settle' && a.p_id === 'o2' && a.p_status === 'failed' && /insufficient/.test(a.p_err)), 'failed settle (refund path)');
+ok(fetchLog[0].o.headers.Authorization === 'Bearer K' && JSON.parse(fetchLog[0].o.body).amount === 9000, 'payout request shape');
+
+env({ PUSH_SECRET: 'sec' }); reset(); state.payouts = [{ id: 'o1', net: 9000, msisdn: '0772' }];
+r = await h(new Request('http://f/', { method: 'POST', headers: { 'x-tabo-secret': 'sec' }, body: '{}' })); j = await r.json(); ok(r.status === 200 && j.mode === 'manual', 'cron secret header authorised (no service key needed)');
+r = await h(new Request('http://f/', { method: 'POST', headers: { 'x-tabo-secret': 'wrong' }, body: '{}' })); ok(r.status === 403, 'wrong cron secret rejected');
+console.log('[send-push]'); h = await load('send-push'); env({ PUSH_SECRET: 'sec' });
+const preq = (sec) => new Request('http://f/', { method: 'POST', headers: { 'x-tabo-secret': sec }, body: JSON.stringify({ user_ids: ['a', 'b'], title: 'T', body: 'B', data: { x: 1 } }) });
+r = await h(preq('wrong')); ok(r.status === 403, 'rejects wrong secret'); env({}); r = await h(preq('sec')); ok(r.status === 403, 'rejects when secret unset'); env({ PUSH_SECRET: 'sec' });
+reset(); state.tokens = ['ExponentPushToken[1]', 'ExponentPushToken[2]']; fakeFetch(() => ({ body: { data: [{ status: 'ok' }, { status: 'error', details: { error: 'DeviceNotRegistered' } }] } }));
+r = await h(preq('sec')); j = await r.json(); ok(j.sent === 2 && JSON.parse(fetchLog[0].o.body).length === 2, 'sends to Expo'); ok(state.deleted.some(([t]) => t === 'push_tokens'), 'dead token removed');
+console.log(fails ? fails + ' FAILURE(S)' : 'EDGE FUNCTION CHECKS PASSED'); process.exit(fails ? 1 : 0);
